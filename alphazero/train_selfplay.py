@@ -12,7 +12,7 @@ avoid catastrophic forgetting of basic tactics during early self-play.
 
   python train_selfplay.py --data-dir selfplay_data --warm-start checkpoints_v5/best.pt \
       --epochs 4 --batch-size 512 --out checkpoints_sp1 \
-      --retain-dir data_v5 --retain-frac 0.5
+      --retain-dir data_hq --retain-frac 0.5
 """
 
 from __future__ import annotations

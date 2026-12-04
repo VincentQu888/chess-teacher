@@ -1,5 +1,4 @@
-python-chess>=1.999
-huggingface_hub>=0.25
-fastapi>=0.109,<0.111
-pydantic<2
-uvicorn>=0.30
+python-chess==1.999
+fastapi>=0.115,<1
+pydantic>=2,<3
+uvicorn>=0.30,<1

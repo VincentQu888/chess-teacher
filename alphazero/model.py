@@ -7,9 +7,8 @@ transformer encoder blocks self-attends over these tokens. Two things come out:
   for MCTS and play;
 * the per-layer attention weights, exposed as the *attention-weighted board
   state*. Following HEX-RL (arXiv:2112.08907), the attention that the CLS/value
-  token and the chosen move's from/to squares place on other squares tells us
-  which board elements most influenced the decision -- the raw material for an
-  inherently-explainable move rationale.
+  token and the chosen move's from/to squares place on other squares helps us
+  rank board relationships for an explanation; attention is not a causal test.
 
 The attention module is hand-written (rather than nn.MultiheadAttention) so we
 can return the attention probabilities cheaply for the explainer.
@@ -24,13 +23,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from encoding import (
-    NUM_GLOBAL_FEATURES,
-    NUM_PIECE_IDS,
-    NUM_SQUARES,
-    POLICY_SIZE,
-)
+if __package__:
+    from . import encoding
+else:
+    import encoding
 
+NUM_SQUARES = encoding.NUM_SQUARES
 GLOBAL_TOKEN = NUM_SQUARES        # index 64
 CLS_TOKEN = NUM_SQUARES + 1       # index 65
 NUM_TOKENS = NUM_SQUARES + 2      # 66
@@ -108,9 +106,9 @@ class AttentionChessNet(nn.Module):
         self.cfg = cfg or ModelConfig()
         d = self.cfg.d_model
 
-        self.piece_emb = nn.Embedding(NUM_PIECE_IDS, d)
+        self.piece_emb = nn.Embedding(encoding.NUM_PIECE_IDS, d)
         self.square_pos = nn.Embedding(NUM_SQUARES, d)
-        self.global_proj = nn.Linear(NUM_GLOBAL_FEATURES, d)
+        self.global_proj = nn.Linear(encoding.NUM_GLOBAL_FEATURES, d)
         self.global_type = nn.Parameter(torch.zeros(1, 1, d))
         self.cls_type = nn.Parameter(torch.zeros(1, 1, d))
         self.in_drop = nn.Dropout(self.cfg.dropout)
@@ -170,7 +168,7 @@ class AttentionChessNet(nn.Module):
 
         sq_tokens = x[:, :NUM_SQUARES, :]              # (B,64,d)
         policy = self.policy_head(sq_tokens)           # (B,64,73)
-        policy = policy.reshape(x.shape[0], POLICY_SIZE)  # index = sq*73 + plane
+        policy = policy.reshape(x.shape[0], encoding.POLICY_SIZE)  # index = sq*73 + plane
         vhead = self.value_head(x[:, CLS_TOKEN, :])       # (B,1) or (B,3)
         if self.wdl:
             wdl_logits = vhead                            # (B,3): win/draw/loss
@@ -184,18 +182,24 @@ class AttentionChessNet(nn.Module):
         return policy, value, (attns if return_attn else None)
 
 
+def load_net(ckpt_path, device) -> AttentionChessNet:
+    ckpt = torch.load(ckpt_path, map_location=device, weights_only=True)
+    net = AttentionChessNet(ModelConfig(**ckpt.get("cfg", {}))).to(device)
+    net.load_state_dict(ckpt["model"])
+    return net.eval()
+
+
 def count_params(model: nn.Module) -> int:
     return sum(p.numel() for p in model.parameters())
 
 
 if __name__ == "__main__":  # tiny smoke test
-    from encoding import encode_position
     import chess
 
     net = AttentionChessNet()
     print("params:", count_params(net))
     b = chess.Board()
-    pids, g, _ = encode_position(b)
+    pids, g, _ = encoding.encode_position(b)
     pids_t = torch.from_numpy(pids).unsqueeze(0)
     g_t = torch.from_numpy(g).unsqueeze(0)
     pol, val, attn = net(pids_t, g_t, return_attn=True)

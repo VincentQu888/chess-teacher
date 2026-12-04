@@ -1,5 +1,11 @@
 # AlphaZero-style Chess Bot with Attention-Weighted Board States
 
+> Historical training notes, not current web setup instructions. The teacher now
+> loads v5 directly with PyTorch, without a separate subprocess or virtualenv.
+> Use `CHESS_TEACHER_CHECKPOINT` to opt into another checkpoint. `data_v5/` was
+> an author-machine symlink view; pass `--data-dir data_div,data_hq` instead.
+> The match scores below are experimental estimates, not a guarantee of strength.
+
 ## ✅ GOAL ACHIEVED (verified)
 **v5 attention net @ 3600 MCTS sims (batch 4) vs Stockfish@2000 (UCI_Elo=2000):**
 **100 games → 49W 23D 28L → score 0.605 → est 2074 Elo, 95% CI [2006, 2148]**

@@ -22,6 +22,8 @@ import argparse
 import os
 import random
 import time
+from pathlib import Path
+from shutil import which
 from typing import List
 
 import chess
@@ -36,23 +38,21 @@ from encoding import (
     move_to_index,
 )
 
-STOCKFISH_CANDIDATES = [
-    os.environ.get("STOCKFISH_PATH", ""),
-    "/opt/homebrew/bin/stockfish",
-    "/usr/local/bin/stockfish",
-    "/usr/bin/stockfish",
-]
-
-
 def find_stockfish() -> str:
-    for c in STOCKFISH_CANDIDATES:
-        if c and os.path.exists(c):
-            return c
-    from shutil import which
-
-    found = which("stockfish")
-    if found:
+    override = os.getenv("STOCKFISH_PATH")
+    if override:
+        path = Path(override).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"Invalid STOCKFISH_PATH: {path}")
+        return str(path)
+    local = Path(__file__).resolve().parents[1] / "stockfish" / "stockfish-windows-x86-64-avx2.exe"
+    if local.is_file():
+        return str(local)
+    if found := which("stockfish"):
         return found
+    for path in ("/usr/games/stockfish", "/opt/homebrew/bin/stockfish", "/usr/local/bin/stockfish"):
+        if Path(path).is_file():
+            return path
     raise FileNotFoundError("Stockfish not found; set STOCKFISH_PATH")
 
 

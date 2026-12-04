@@ -1,7 +1,7 @@
 """Supervised training: distil Stockfish into the attention net.
 
 Loss = soft-target policy cross-entropy (over the MultiPV top moves) + value MSE.
-Runs on MPS (Apple GPU) if available. Checkpoints go to ``--out``.
+Uses MPS or CUDA when available, otherwise CPU. Checkpoints go to ``--out``.
 
   python train.py --data-dir data --epochs 20 --batch-size 512 --out checkpoints
 """
@@ -38,7 +38,10 @@ class ShardDataset:
         for d in str(data_dir).split(","):
             d = d.strip()
             if d:
-                files.extend(sorted(glob.glob(os.path.join(d, "shard_*.npz"))))
+                shards = sorted(glob.glob(os.path.join(d, "shard_*.npz")))
+                if not shards:
+                    raise FileNotFoundError(f"no shards in {d}")
+                files.extend(shards)
         if limit_shards:
             files = files[:limit_shards]
         if not files:
@@ -46,16 +49,16 @@ class ShardDataset:
         pids, gs, pidx, pprob, val, cps = [], [], [], [], [], []
         have_cp = True
         for f in files:
-            d = np.load(f)
-            pids.append(d["piece_ids"])
-            gs.append(d["globals"])
-            pidx.append(d["pol_idx"])
-            pprob.append(d["pol_prob"])
-            val.append(d["value"])
-            if "best_cp" in d.files:
-                cps.append(d["best_cp"])
-            else:
-                have_cp = False
+            with np.load(f) as shard:
+                pids.append(shard["piece_ids"])
+                gs.append(shard["globals"])
+                pidx.append(shard["pol_idx"])
+                pprob.append(shard["pol_prob"])
+                val.append(shard["value"])
+                if "best_cp" in shard.files:
+                    cps.append(shard["best_cp"])
+                else:
+                    have_cp = False
         self.piece_ids = torch.from_numpy(np.concatenate(pids)).long()
         self.globals = torch.from_numpy(np.concatenate(gs)).float()
         self.pol_idx = torch.from_numpy(np.concatenate(pidx)).long()

@@ -81,7 +81,7 @@ function pawnCountError(fen) {
 // bottom-up fill represents White's share of the bar.
 function stockfishWhitePct(score) {
   if (!score) return 50;
-  if (score.mate != null) return score.mate > 0 ? 100 : 0;
+  if (score.mate != null) return (score.mate || score.mate_winner) > 0 ? 100 : 0;
   // Logistic squash of centipawns -> a smooth, lichess-like bar.
   return 100 / (1 + Math.exp(-(score.cp || 0) / 350));
 }
@@ -93,7 +93,7 @@ function alphazeroWhitePct(valueWhite) {
 
 function formatSf(score) {
   if (!score) return "\u2013";
-  if (score.mate != null) return (score.mate > 0 ? "M" : "-M") + Math.abs(score.mate);
+  if (score.mate != null) return ((score.mate || score.mate_winner) > 0 ? "M" : "-M") + Math.abs(score.mate);
   const p = (score.cp || 0) / 100;
   return (p >= 0 ? "+" : "") + p.toFixed(1);
 }
@@ -112,14 +112,32 @@ function squareCenter(square) {
   };
 }
 
+async function requestApi(path, body, signal) {
+  const response = await fetch(`/api/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal,
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data?.detail;
+    throw new Error(typeof detail === "string" ? detail : detail?.[0]?.msg || `Request failed (${response.status})`);
+  }
+  return data;
+}
+
 export default function App() {
   const gameRef = useRef(new Chess(DEFAULT_FEN));
+  const pending = useRef({});
   const [gameFen, setGameFen] = useState(gameRef.current.fen());
   const [fenInput, setFenInput] = useState(DEFAULT_FEN);
   const [fenError, setFenError] = useState("");
   const [prompt, setPrompt] = useState(DEFAULT_PROMPT);
   const [result, setResult] = useState(null);
-  const [evalData, setEvalData] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [chatLines, setChatLines] = useState([]);
+  const [liveEval, setLiveEval] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [chatMessages, setChatMessages] = useState([]);
@@ -134,62 +152,66 @@ export default function App() {
   const [arrowPreview, setArrowPreview] = useState(null);
   const [highlights, setHighlights] = useState([]);
   const [showSaliency, setShowSaliency] = useState(false);
-  const [saliency, setSaliency] = useState(null);
+  const [saliencyState, setSaliencyState] = useState(null);
   const [saliencyMode, setSaliencyMode] = useState("value");
-  const [saliencyLoading, setSaliencyLoading] = useState(false);
 
-  const board = useMemo(() => parseFen(gameFen), [gameFen]);
+  const boardFen = preview?.positions[preview.ply] ?? gameFen;
+  const focus = preview ? preview.moves[preview.ply] :
+    (result?.candidate_lines?.[0] ?? result?.engine_lines?.[0])?.moves[0];
+  const board = useMemo(() => parseFen(boardFen), [boardFen]);
+  const evalData = liveEval?.fen === boardFen ? liveEval : null;
+  const heatmap = saliencyState?.fen === boardFen && saliencyState.focus === focus ? saliencyState : null;
+  const saliency = showSaliency ? heatmap?.data : null;
+  const salMap = saliencyMode === "value" ? saliency?.value_saliency : saliency?.move_saliency;
 
-  // Fetch neural-net attention saliency for the current position when the heatmap
-  // is toggled on (and refresh it whenever the position changes).
   useEffect(() => {
-    if (!showSaliency) {
-      setSaliency(null);
-      return;
-    }
-    let cancelled = false;
-    setSaliencyLoading(true);
-    fetch("http://localhost:8001/saliency", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fen: gameRef.current.fen() }),
-    })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!cancelled) setSaliency(data);
-      })
-      .catch(() => {
-        if (!cancelled) setSaliency(null);
-      })
-      .finally(() => {
-        if (!cancelled) setSaliencyLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [showSaliency, gameFen, saliencyMode]);
+    if (!showSaliency) return;
+    const ctrl = new AbortController();
+    requestApi("saliency", { fen: boardFen, move: focus }, ctrl.signal)
+      .then((data) => { if (!ctrl.signal.aborted) setSaliencyState({ fen: boardFen, focus, data }); })
+      .catch((err) => { if (!ctrl.signal.aborted) setSaliencyState({ fen: boardFen, focus, error: err.message }); });
+    return () => ctrl.abort();
+  }, [showSaliency, boardFen, focus]);
 
-  // Live dual eval bars (Stockfish + AlphaZero). Debounced so rapid moves don't
-  // spawn a request per intermediate position. Fails silently if the API is down.
   useEffect(() => {
-    let cancelled = false;
+    const ctrl = new AbortController();
     const id = setTimeout(() => {
-      fetch("http://localhost:8001/eval", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fen: gameRef.current.fen() }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (!cancelled && data) setEvalData(data);
-        })
-        .catch(() => {});
+      requestApi("eval", { fen: boardFen }, ctrl.signal)
+        .then((data) => { if (!ctrl.signal.aborted) setLiveEval(data); })
+        .catch(() => { if (!ctrl.signal.aborted) setLiveEval(null); });
     }, 200);
     return () => {
-      cancelled = true;
+      ctrl.abort();
       clearTimeout(id);
     };
-  }, [gameFen]);
+  }, [boardFen]);
+
+  const clearAnalysis = () => {
+    Object.values(pending.current).forEach((ctrl) => ctrl.abort());
+    pending.current = {};
+    setResult(null);
+    setPreview(null);
+    setChatLines([]);
+    setChatMessages([]);
+    setFollowUp("");
+    setLoading(false);
+    setChatLoading(false);
+    setError("");
+    setChatError("");
+  };
+
+  const syncBoard = (game) => {
+    clearAnalysis();
+    clearAnnotations();
+    gameRef.current = game;
+    const fen = game.fen();
+    setGameFen(fen);
+    setFenInput(fen);
+    setFenError("");
+    setActiveSquare(null);
+    setLegalTargets([]);
+    setDragFrom(null);
+  };
 
   const syncFen = (nextFen) => {
     const trimmedFen = nextFen.trim();
@@ -203,13 +225,7 @@ export default function App() {
         return false;
       }
 
-      gameRef.current = nextGame;
-      const updated = nextGame.fen();
-      setGameFen(updated);
-      setFenInput(updated);
-      setFenError("");
-      setActiveSquare(null);
-      setLegalTargets([]);
+      syncBoard(nextGame);
       return true;
     } catch (err) {
       setFenError("Invalid FEN");
@@ -223,29 +239,17 @@ export default function App() {
   };
 
   const attemptMove = (from, to) => {
-    const piece = gameRef.current.get(from);
-    if (!piece) {
-      return false;
-    }
-    const isPromotion =
-      piece.type === "p" && (to[1] === "8" || to[1] === "1");
-    const move = gameRef.current.move({
-      from,
-      to,
-      promotion: isPromotion ? "q" : undefined,
-    });
-    if (!move) {
-      return false;
-    }
-    const nextFen = gameRef.current.fen();
-    setGameFen(nextFen);
-    setFenInput(nextFen);
-    setActiveSquare(null);
-    setLegalTargets([]);
+    const game = gameRef.current;
+    const move = game.moves({ square: from, verbose: true })
+      .find((m) => m.to === to && (!m.promotion || m.promotion === "q"));
+    if (!move) return false;
+    game.move(move.san);
+    syncBoard(game);
     return true;
   };
 
   const handleSquareClick = (square) => {
+    if (preview) return;
     const piece = gameRef.current.get(square);
     if (activeSquare) {
       if (square === activeSquare) {
@@ -277,9 +281,7 @@ export default function App() {
 
   const handleDrop = (event, square) => {
     event.preventDefault();
-    if (!dragFrom) {
-      return;
-    }
+    if (!dragFrom || preview) return;
     attemptMove(dragFrom, square);
     setDragFrom(null);
   };
@@ -350,125 +352,73 @@ export default function App() {
     setArrowPreview({ from: arrowStart, to: square });
   };
 
-  const resetToStart = () => {
-    const nextGame = new Chess();
-    gameRef.current = nextGame;
-    const updated = nextGame.fen();
-    setGameFen(updated);
-    setFenInput(updated);
-    setFenError("");
-    setActiveSquare(null);
-    setLegalTargets([]);
-    clearAnnotations();
-  };
+  const resetToStart = () => syncBoard(new Chess());
 
   const undoMove = () => {
-    const undone = gameRef.current.undo();
-    if (!undone) return;
-    const updated = gameRef.current.fen();
-    setGameFen(updated);
-    setFenInput(updated);
-    setFenError("");
-    setActiveSquare(null);
-    setLegalTargets([]);
-    clearAnnotations();
+    if (!preview && gameRef.current.undo()) syncBoard(gameRef.current);
+  };
+
+  const reviewLine = (line) => {
+    try {
+      const game = new Chess(result.fen);
+      const positions = [game.fen()];
+      for (const san of line.moves) {
+        game.move(san, { strict: true });
+        positions.push(game.fen());
+      }
+      clearAnnotations();
+      setActiveSquare(null);
+      setLegalTargets([]);
+      setPreview({ moves: line.moves, positions, ply: 0 });
+    } catch {
+      setError("This variation cannot be replayed from the analyzed position.");
+    }
   };
 
   const handleRun = async () => {
+    const fen = fenInput.trim();
+    if (fen && fen !== gameRef.current.fen() && !syncFen(fen)) return;
+    clearAnalysis();
+    const ctrl = new AbortController();
+    pending.current.analyze = ctrl;
     setLoading(true);
-    setError("");
-    setResult(null);
-    setChatError("");
-
-    const trimmedFen = fenInput.trim();
-    if (trimmedFen && trimmedFen !== gameRef.current.fen()) {
-      const ok = syncFen(trimmedFen);
-      if (!ok) {
-        setError("Invalid FEN");
-        setLoading(false);
-        return;
-      }
-    }
-
     try {
-      const response = await fetch("http://localhost:8001/analyze", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fen: gameRef.current.fen(),
-          moves: null,
-          prompt,
-        }),
-      });
-
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || "Request failed");
-      }
-
-      const data = await response.json();
+      const data = await requestApi("analyze", { fen: gameRef.current.fen(), prompt }, ctrl.signal);
+      if (ctrl.signal.aborted) return;
       setResult(data);
-      const freshChat = [];
-      const trimmedPrompt = prompt.trim();
-      if (trimmedPrompt) {
-        freshChat.push({ role: "user", content: trimmedPrompt });
-      }
-      if (data.llm_answer) {
-        freshChat.push({ role: "assistant", content: data.llm_answer });
-      }
-      setChatMessages(freshChat);
-      setFollowUp("");
+      setChatMessages([
+        ...(prompt.trim() ? [{ role: "user", content: prompt.trim() }] : []),
+        { role: "assistant", content: data.llm_answer },
+      ]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Request failed");
+      if (!ctrl.signal.aborted) setError(err.message);
     } finally {
-      setLoading(false);
+      if (!ctrl.signal.aborted) setLoading(false);
     }
   };
 
   const handleFollowUp = async () => {
-    if (!result) {
-      return;
-    }
     const question = followUp.trim();
-    if (!question) {
-      return;
-    }
+    if (!result || !question || chatLoading) return;
+    const ctrl = new AbortController();
+    pending.current.chat = ctrl;
     setChatLoading(true);
     setChatError("");
-
     try {
-      const response = await fetch("http://localhost:8001/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fen: result.fen || gameRef.current.fen(),
-          prompt,
-          question,
-          history: chatMessages,
-          engine_lines: result.engine_lines || [],
-          candidate_lines: result.candidate_lines || [],
-        }),
-      });
-
-      if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || "Request failed");
-      }
-
-      const data = await response.json();
+      const data = await requestApi("chat", { fen: result.fen, question, history: chatMessages.slice(-10) }, ctrl.signal);
+      if (ctrl.signal.aborted) return;
       setChatMessages((prev) => [
         ...prev,
         { role: "user", content: question },
-        { role: "assistant", content: data.answer || "" },
+        { role: "assistant", content: data.answer },
       ]);
+      setChatLines(data.hypothetical_lines);
       setFollowUp("");
-      if (data.error) {
-        setChatError(data.error);
-      }
+      setChatError(data.error || "");
     } catch (err) {
-      setChatError(err instanceof Error ? err.message : "Request failed");
+      if (!ctrl.signal.aborted) setChatError(err.message);
     } finally {
-      setChatLoading(false);
+      if (!ctrl.signal.aborted) setChatLoading(false);
     }
   };
 
@@ -487,7 +437,7 @@ export default function App() {
           <div className="label">Active Question</div>
           <div className="hero-prompt">{prompt || "Your prompt"}</div>
           <div className="hero-meta">
-            <span>{gameFen ? "Custom FEN" : "Start position"}</span>
+            <span>{preview ? "Variation preview" : gameFen === DEFAULT_FEN ? "Start position" : "Custom FEN"}</span>
             {evalData?.stockfish && (
               <span>SF {formatSf(evalData.stockfish.score)}</span>
             )}
@@ -586,15 +536,9 @@ export default function App() {
                   const isActive = square === activeSquare;
                   const isTarget = legalTargets.includes(square);
                   const isHighlighted = highlights.includes(square);
-                  const salMap =
-                    showSaliency && saliency
-                      ? saliencyMode === "value"
-                        ? saliency.value_saliency
-                        : saliency.move_saliency
-                      : null;
-                  const salWeight = salMap ? salMap[square] || 0 : 0;
+                  const salWeight = salMap?.[square] || 0;
                   const pieceSrc = piece ? PIECE_IMAGES[piece] : null;
-                  const pieceObj = piece ? gameRef.current.get(square) : null;
+                  const pieceObj = !preview && piece ? gameRef.current.get(square) : null;
                   const isDraggable =
                     pieceObj && pieceObj.color === gameRef.current.turn();
 
@@ -656,9 +600,9 @@ export default function App() {
               />
               <span>
                 Show attention heatmap
-                {saliencyLoading ? " (loading…)" : ""}
-                {showSaliency && saliency && saliency.chosen_move
-                  ? ` — move ${saliency.chosen_move}`
+                {showSaliency && !heatmap ? " (loading…)" : ""}
+                {saliency?.chosen_san && saliencyMode === "move"
+                  ? ` — ${saliency.chosen_san}`
                   : ""}
               </span>
             </label>
@@ -677,12 +621,12 @@ export default function App() {
                 </p>
                 <ul>
                   <li>
-                    <b>Value saliency</b> &mdash; squares that most drove the
-                    position <i>evaluation</i> (the value head).
+                    <b>Value attention</b> &mdash; squares weighted by the
+                    network&rsquo;s evaluation token.
                   </li>
                   <li>
-                    <b>Move saliency</b> &mdash; squares that most justified the
-                    net&rsquo;s <i>chosen move</i> (the policy head).
+                    <b>Move attention</b> &mdash; squares weighted by the origin and
+                    destination of the selected move.
                   </li>
                 </ul>
                 <strong>Policy vs value</strong>
@@ -691,30 +635,54 @@ export default function App() {
                   probability spread over legal moves (&ldquo;what to
                   play&rdquo;). <b>Value</b> is one score for the whole position
                   (&ldquo;who&rsquo;s winning&rdquo;, &minus;1&hellip;+1 from the
-                  side to move). Attention explains <i>both</i>: which squares fed
-                  each answer.
+                  side to move). Attention highlights relationships to inspect;
+                  it is not proof of what caused the evaluation or of a tactic.
                 </p>
                 <strong>Stockfish (SF) vs AlphaZero (AZ)</strong>
                 <p>
                   <b>SF</b> is the classical search engine &mdash; extremely
                   strong, reports centipawns/mate. <b>AZ</b> is this project&rsquo;s
-                  trained attention network &mdash; it outputs policy + value and,
-                  unlike SF, can <i>explain itself</i> through this heatmap. The
-                  two eval bars let you compare their verdicts.
+                  trained attention network. The eval bars show different scores, both from White&rsquo;s perspective.
                 </p>
               </span>
             </span>
             {showSaliency && (
-              <select
-                value={saliencyMode}
-                onChange={(event) => setSaliencyMode(event.target.value)}
-              >
-                <option value="value">Value saliency (what drives the eval)</option>
-                <option value="move">Move saliency (what justifies the move)</option>
+              <select aria-label="Attention heatmap mode" value={saliencyMode}
+                onChange={(event) => setSaliencyMode(event.target.value)}>
+                <option value="value">Value attention</option>
+                <option value="move">Move attention</option>
               </select>
             )}
           </div>
 
+          {showSaliency && heatmap?.error && <p className="muted" role="status">{heatmap.error}</p>}
+          {saliency?.relations?.length > 0 && (
+            <details className="attention-links">
+              <summary>Attention-weighted board links</summary>
+              <ul>
+                {saliency.relations.slice(0, 6).map((edge) => (
+                  <li key={`${edge.from}-${edge.to}`}>
+                    {edge.subject} {edge.from} {edge.relation} {edge.object} {edge.to}
+                    {` (${(100 * edge.weight).toFixed(1)}%)`}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {preview && (
+            <div className="replay-controls">
+              <p role="status">Ply {preview.ply} of {preview.moves.length}
+                {preview.ply ? ` — ${preview.moves[preview.ply - 1]}` : " — original position"}
+              </p>
+              <div className="button-row">
+                <button className="ghost" disabled={preview.ply === 0}
+                  onClick={() => setPreview((prev) => ({ ...prev, ply: prev.ply - 1 }))}>Previous ply</button>
+                <button className="ghost" disabled={preview.ply === preview.moves.length}
+                  onClick={() => setPreview((prev) => ({ ...prev, ply: prev.ply + 1 }))}>Next ply</button>
+                <button className="ghost" onClick={() => setPreview(null)}>Exit replay</button>
+              </div>
+            </div>
+          )}
           <div className="form">
             <label>
               FEN
@@ -737,7 +705,7 @@ export default function App() {
                 type="button"
                 className="ghost"
                 onClick={undoMove}
-                disabled={gameRef.current.history().length === 0}
+                disabled={!!preview || gameRef.current.history().length === 0}
                 title="Take back the last move played on the board"
               >
                 ↩ Undo move
@@ -752,7 +720,8 @@ export default function App() {
               <input
                 value={prompt}
                 onChange={(event) => setPrompt(event.target.value)}
-                placeholder="Why cant I play Nf3 here?"
+                maxLength={1200}
+                placeholder="Why can't I play Nf3 here?"
               />
             </label>
 
@@ -776,19 +745,22 @@ export default function App() {
           {result && (
             <div className="result-grid">
               <div className="result-card">
-                <h3>Engine lines</h3>
+                <h3>Replay a line</h3>
+                {!result.engine_lines.length && <p>No legal continuation.</p>}
                 <ul>
-                  {result.engine_lines?.map((line, idx) => (
-                    <li key={`engine-${idx}`}>
+                  {[...result.candidate_lines, ...chatLines, ...result.engine_lines].map((line, idx) => (
+                    <li key={`${line.source}-${idx}`}>
                       <span className="tag">{line.formatted_score}</span>
-                      <span>{line.moves.join(" ")}</span>
+                      <button type="button" className="ghost replay-line" onClick={() => reviewLine(line)}>
+                        {line.source !== "engine" && `${line.label} `}{line.moves.join(" ")}
+                      </button>
                     </li>
                   ))}
                 </ul>
               </div>
 
               <div className="result-card wide">
-                <h3>LLM explanation</h3>
+                <h3>Coach explanation</h3>
                 <pre className="explanation">
                   {result.llm_answer || "No explanation yet."}
                 </pre>
@@ -799,7 +771,8 @@ export default function App() {
 
               <div className="result-card wide chat">
                 <h3>Coach chat</h3>
-                <div className="chat-messages">
+                {preview && <p className="muted">Follow-ups refer to the original analyzed position.</p>}
+                <div className="chat-messages" aria-live="polite">
                   {chatMessages.length ? (
                     chatMessages.map((message, idx) => (
                       <div
@@ -817,6 +790,8 @@ export default function App() {
                   <input
                     value={followUp}
                     onChange={(event) => setFollowUp(event.target.value)}
+                    aria-label="Follow-up question"
+                    maxLength={1200}
                     placeholder="Ask a follow-up question"
                   />
                   <button

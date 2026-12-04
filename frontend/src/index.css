@@ -260,6 +260,22 @@ h1 {
   margin: 12px 0 18px;
 }
 
+.attention-links,
+.replay-controls {
+  margin-bottom: 16px;
+  font-size: 0.9rem;
+}
+
+.attention-links summary {
+  cursor: pointer;
+}
+
+button.replay-line {
+  text-align: left;
+  border-radius: 8px;
+  padding: 7px 10px;
+}
+
 .saliency-controls select {
   padding: 6px 10px;
   border-radius: 8px;

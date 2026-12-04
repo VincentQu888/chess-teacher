@@ -8,6 +8,10 @@
 # python caches
 __pycache__/
 *.pyc
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
 # logs (backend/frontend/training/data-gen)
 *.log
@@ -34,5 +38,3 @@ __pycache__/
 /alphazero/checkpoints_big/
 /alphazero/big_run.out
 /alphazero/run_big.sh
-/alphazero/search_sweep.sh
-/alphazero/sweep.out

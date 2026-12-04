@@ -21,7 +21,7 @@ import chess.engine
 import torch
 
 from mcts import MCTS
-from model import AttentionChessNet, ModelConfig
+from model import load_net
 from stockfish_data import find_stockfish
 from train import pick_device
 
@@ -40,15 +40,6 @@ OPENINGS: List[List[str]] = [
     ["d2d4", "d7d5", "c2c4", "e7e6"],
     ["e2e4", "c7c5", "g1f3", "d7d6"],
 ]
-
-
-def load_net(ckpt_path: str, device) -> AttentionChessNet:
-    ck = torch.load(ckpt_path, map_location=device)
-    cfg = ModelConfig(**ck["cfg"]) if "cfg" in ck else ModelConfig()
-    net = AttentionChessNet(cfg).to(device)
-    net.load_state_dict(ck["model"])
-    net.eval()
-    return net
 
 
 def elo_estimate(score: float, games: int, base_elo: float):

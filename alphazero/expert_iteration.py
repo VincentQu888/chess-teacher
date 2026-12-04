@@ -19,7 +19,7 @@ Resumable via <workdir>/state.json.
 
   python expert_iteration.py --workdir ei --warm-start checkpoints_v5/best.pt \
       --iterations 6 --games 120 --sims 100 --workers 10 --sf-depth 12 \
-      --epochs 4 --window 3 --base-data data_v5 \
+      --epochs 4 --window 3 --base-data data_div,data_hq \
       --gate-games 40 --gate-sims 800 --sf-elo 2000
 """
 
@@ -102,7 +102,7 @@ def main():
     ap.add_argument("--workdir", default="ei")
     ap.add_argument("--warm-start", default="checkpoints_v5/best.pt")
     ap.add_argument("--iterations", type=int, default=6)
-    ap.add_argument("--base-data", default="data_v5", help="base distillation corpus (anchors quality)")
+    ap.add_argument("--base-data", default="data_div,data_hq", help="comma-separated base distillation shard directories")
     # on-policy self-play generation (Stockfish-labelled)
     ap.add_argument("--games", type=int, default=120)
     ap.add_argument("--sims", type=int, default=100)
